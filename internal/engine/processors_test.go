@@ -152,3 +152,46 @@ func TestManifestExtras(t *testing.T) {
 		t.Error("extra connector not registered")
 	}
 }
+
+func TestSignalToMetrics(t *testing.T) {
+	for _, typ := range []string{"signal_to_metrics", "signaltometrics"} {
+		cfg := `
+connectors:
+  ` + typ + `:
+    logs:
+      - name: log.errors
+        conditions: ['severity_number >= SEVERITY_NUMBER_ERROR']
+        attributes: [{key: db.system.name}]
+        sum: {value: "1"}
+service:
+  pipelines:
+    logs: {exporters: [` + typ + `]}
+    metrics/errors: {receivers: [` + typ + `]}
+`
+		in := "resource: {service.name: checkout}\nlogs: [{body: a, severity: ERROR, attributes: {db.system.name: postgresql}}, {body: b, severity: ERROR, attributes: {db.system.name: postgresql}}, {body: c, severity: INFO, attributes: {db.system.name: postgresql}}]\n"
+		var first string
+		for i := range 3 {
+			d, err := fixture.ParseCompact([]byte(in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, err := Build(t.Context(), load(t, cfg), "logs", Default())
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := g.Run(t.Context(), []fixture.Data{d}, fixture.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(out["metrics/errors"].Compact())
+			wantAll(t, got, `"name":"log.errors"`, `"asInt":"2"`)
+			if strings.Contains(got, "time") {
+				t.Errorf("%s: timestamps not masked: %s", typ, got)
+			}
+			if i > 0 && got != first {
+				t.Fatalf("%s: run %d differs", typ, i+1)
+			}
+			first = got
+		}
+	}
+}

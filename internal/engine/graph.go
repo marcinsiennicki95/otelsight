@@ -266,6 +266,9 @@ func (b *builder) connector(id component.ID, pid pipeline.ID, in fixture.Signal)
 	if len(downstream) == 0 {
 		return nil, fmt.Errorf("connector %s is an exporter of pipeline %s but no pipeline lists it as a receiver", id, pid)
 	}
+	if v, ok := volatile[f.Type().String()]; ok {
+		b.g.volatile = merge(b.g.volatile, v)
+	}
 	set := connectortest.NewNopSettings(id.Type())
 	set.ID = id
 	// The Collector names each instance with collector.instance.id; without
