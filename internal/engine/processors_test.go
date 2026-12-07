@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,30 +155,31 @@ func TestManifestExtras(t *testing.T) {
 }
 
 func TestSignalToMetrics(t *testing.T) {
-	for _, typ := range []string{"signal_to_metrics", "signaltometrics"} {
-		cfg := `
-connectors:
-  ` + typ + `:
-    logs:
-      - name: log.errors
-        conditions: ['severity_number >= SEVERITY_NUMBER_ERROR']
-        attributes: [{key: db.system.name}]
-        sum: {value: "1"}
-service:
-  pipelines:
-    logs: {exporters: [` + typ + `]}
-    metrics/errors: {receivers: [` + typ + `]}
-`
-		in := "resource: {service.name: checkout}\nlogs: [{body: a, severity: ERROR, attributes: {db.system.name: postgresql}}, {body: b, severity: ERROR, attributes: {db.system.name: postgresql}}, {body: c, severity: INFO, attributes: {db.system.name: postgresql}}]\n"
+	for _, tc := range []struct{ typ, entry, conf, in string }{
+		{
+			"signal_to_metrics", "logs",
+			"logs: [{name: log.errors, conditions: ['severity_number >= SEVERITY_NUMBER_ERROR'], attributes: [{key: db.system.name}], sum: {value: \"1\"}}]",
+			"resource: {service.name: checkout}\nlogs: [{body: a, severity: ERROR, time: '2025-01-01T00:00:00Z', attributes: {db.system.name: postgresql}}, {body: b, severity: ERROR, time: '2025-01-01T00:00:01Z', attributes: {db.system.name: postgresql}}, {body: c, severity: INFO, time: '2025-01-01T00:00:02Z', attributes: {db.system.name: postgresql}}]\n",
+		},
+		{
+			"signaltometrics", "traces",
+			"spans: [{name: log.errors, conditions: ['status.code == STATUS_CODE_ERROR'], attributes: [{key: db.system.name}], sum: {value: \"1\"}}]",
+			"resource: {service.name: checkout}\nspans: [{name: a, status: error, start: '2025-01-01T00:00:00Z', attributes: {db.system.name: postgresql}}, {name: b, status: error, start: '2025-01-01T00:00:01Z', attributes: {db.system.name: postgresql}}, {name: c, start: '2025-01-01T00:00:02Z', attributes: {db.system.name: postgresql}}]\n",
+		},
+	} {
+		cfg := "connectors:\n  " + tc.typ + ": {" + tc.conf + "}\nservice:\n  pipelines:\n    " + tc.entry + ": {exporters: [" + tc.typ + "]}\n    metrics/errors: {receivers: [" + tc.typ + "]}\n"
 		var first string
 		for i := range 3 {
-			d, err := fixture.ParseCompact([]byte(in))
+			d, err := fixture.ParseCompact([]byte(tc.in))
 			if err != nil {
 				t.Fatal(err)
 			}
-			g, err := Build(t.Context(), load(t, cfg), "logs", Default())
+			g, err := Build(t.Context(), load(t, cfg), tc.entry, Default())
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !slices.Contains(g.Simulated, tc.typ+" timestamps masked") {
+				t.Errorf("%s: simulated %v", tc.typ, g.Simulated)
 			}
 			out, err := g.Run(t.Context(), []fixture.Data{d}, fixture.Options{})
 			if err != nil {
@@ -185,11 +187,14 @@ service:
 			}
 			got := string(out["metrics/errors"].Compact())
 			wantAll(t, got, `"name":"log.errors"`, `"asInt":"2"`)
-			if strings.Contains(got, "time") {
-				t.Errorf("%s: timestamps not masked: %s", typ, got)
+			if strings.Contains(got, "TimeUnixNano") || strings.Contains(got, "timeUnixNano") {
+				t.Errorf("%s: timestamps not masked: %s", tc.typ, got)
+			}
+			if src := string(out[tc.entry].Compact()); !strings.Contains(src, "1735689601") {
+				t.Errorf("%s: source pipeline lost its timestamps: %s", tc.typ, src)
 			}
 			if i > 0 && got != first {
-				t.Fatalf("%s: run %d differs", typ, i+1)
+				t.Fatalf("%s: run %d differs", tc.typ, i+1)
 			}
 			first = got
 		}

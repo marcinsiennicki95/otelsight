@@ -38,6 +38,9 @@ type Graph struct {
 	sinks      map[pipeline.ID]*sink
 	components []component.Component // creation order: downstream first
 	volatile   fixture.Options
+	// pipeVolatile is what a connector's volatile output needs masked, only
+	// in the pipelines it feeds.
+	pipeVolatile map[pipeline.ID]fixture.Options
 	// flushAt maps a timed connector's last created instance, in components, to
 	// its flusher: shutdown flushes it there, after everything upstream stopped.
 	flushAt map[int]*flusher
@@ -267,7 +270,15 @@ func (b *builder) connector(id component.ID, pid pipeline.ID, in fixture.Signal)
 		return nil, fmt.Errorf("connector %s is an exporter of pipeline %s but no pipeline lists it as a receiver", id, pid)
 	}
 	if v, ok := volatile[f.Type().String()]; ok {
-		b.g.volatile = merge(b.g.volatile, v)
+		if b.g.pipeVolatile == nil {
+			b.g.pipeVolatile = map[pipeline.ID]fixture.Options{}
+		}
+		for _, pipes := range downstream {
+			for pid := range pipes {
+				b.g.pipeVolatile[pid] = merge(b.g.pipeVolatile[pid], v)
+			}
+		}
+		b.g.Simulated = append(b.g.Simulated, id.String()+" timestamps masked")
 	}
 	set := connectortest.NewNopSettings(id.Type())
 	set.ID = id
@@ -436,7 +447,7 @@ func (g *Graph) Run(ctx context.Context, in []fixture.Data, opts fixture.Options
 	opts = merge(opts, g.volatile)
 	out := Output{}
 	for id, s := range g.sinks {
-		out[id.String()] = fixture.FromData(s.signal, s.data()...).Normalize(opts)
+		out[id.String()] = fixture.FromData(s.signal, s.data()...).Normalize(merge(opts, g.pipeVolatile[id]))
 	}
 	return out, nil
 }
